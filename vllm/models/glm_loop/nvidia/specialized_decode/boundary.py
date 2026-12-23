@@ -155,13 +155,14 @@ def region_input(
 
 def final_norm(
     hidden_states: torch.Tensor | MoEOutput, residual: torch.Tensor, norm: RMSNorm
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor]:
     """The model's last all-reduce + residual add + RMSNorm."""
     if not isinstance(hidden_states, MoEOutput):
-        return fused_allreduce_rms_norm(hidden_states, residual, norm)[0]
+        return fused_allreduce_rms_norm(hidden_states, residual, norm)
     instance = active()
     assert instance is not None
-    return instance(hidden_states, residual, norm.weight)[0]
+    normed, stream = instance(hidden_states, residual, norm.weight)
+    return normed, stream
 
 
 def publish_attention_output(layer: Any, tokens: int) -> None:

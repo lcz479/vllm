@@ -34,7 +34,7 @@ from vllm.model_executor.layers.fused_embed_norm import (
 from vllm.model_executor.layers.fused_moe import RoutedScaleMode
 from vllm.model_executor.layers.layernorm import RMSNorm
 from vllm.model_executor.models.deepseek_v2 import DeepseekV2MLP, DeepseekV2MoE
-from vllm.model_executor.models.interfaces import SupportsMRoPE
+from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsMRoPE
 from vllm.model_executor.models.utils import (
     PPMissingLayer,
     extract_layer_index,
@@ -123,6 +123,7 @@ def _decoder_forward(
     hidden_states: torch.Tensor,
     residual: torch.Tensor | None,
     attn_in: torch.Tensor | None = None,
+    capture: list[torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`DeepseekV32DecoderLayer.forward`, except that a DP + EP MoE at
     decode sizes takes the post-attention add + RMSNorm into its router
@@ -144,6 +145,10 @@ def _decoder_forward(
                 hidden_states, residual, self.input_layernorm
             )
     _normed[0] = None
+    if capture is not None:
+        # The input norm has materialized the TP sum. The attention output
+        # can update this residual in place, so retain a snapshot.
+        capture.append(residual.clone())
     publish_attention_output(self, hidden_states.shape[0])
     hidden_states = self.self_attn(positions=positions, hidden_states=hidden_states)
     fused = getattr(self.mlp, "_glm_loop_decode_norm", None)
@@ -447,7 +452,7 @@ def _padded_query_buffer(vllm_config: VllmConfig, config) -> torch.Tensor:
     return _query_buffers[shape]
 
 
-class GlmLoopModel(DeepseekV32Model):
+class GlmLoopModel(DeepseekV32Model, EagleModelMixin):
     loop_damp_gates: nn.ModuleList
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
@@ -542,7 +547,6 @@ class GlmLoopModel(DeepseekV32Model):
             self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         else:
             self.norm = PPMissingLayer()
-        self.aux_hidden_state_layers = tuple[int, ...]()
         self.num_redundant_experts = (
             vllm_config.parallel_config.eplb_config.num_redundant_experts
         )
@@ -579,7 +583,7 @@ class GlmLoopModel(DeepseekV32Model):
         positions: torch.Tensor,
         intermediate_tensors: IntermediateTensors | None = None,
         inputs_embeds: torch.Tensor | None = None,
-    ) -> torch.Tensor | IntermediateTensors:
+    ) -> torch.Tensor | IntermediateTensors | tuple[torch.Tensor, list[torch.Tensor]]:
         attn_in = None
         if not self.pp_first:
             assert intermediate_tensors is not None
@@ -609,13 +613,18 @@ class GlmLoopModel(DeepseekV32Model):
             self.decode_boundaries.build()
         state = _GlmLoopState()
         mlp_reduced = False
+        aux: list[torch.Tensor] = []
         for slot in range(self.start_layer, self.end_layer):
             if slot in layout.region_boundaries:
                 hidden_states, residual, attn_in = self._enter_region(
                     slot, hidden_states, residual, state, mlp_reduced
                 )
             layer = self.layers[slot]
-            hidden_states, residual = layer(positions, hidden_states, residual, attn_in)
+            # Expanded slots include the committed stream entering the coda.
+            capture = aux if slot in self.aux_hidden_state_layers else None
+            hidden_states, residual = layer(
+                positions, hidden_states, residual, attn_in, capture
+            )
             mlp_reduced = getattr(layer, "mlp_output_reduced", False)
             attn_in = None
         if not self.pp_last:
@@ -633,10 +642,15 @@ class GlmLoopModel(DeepseekV32Model):
             )
 
         if residual is None:
-            return cast(torch.Tensor, self.norm(hidden_states))
-        if mlp_reduced:
-            return cast(torch.Tensor, self.norm(hidden_states, residual)[0])
-        return final_norm(hidden_states, residual, self.norm)
+            residual = hidden_states
+            output = self.norm(hidden_states)
+        elif mlp_reduced:
+            output, residual = self.norm(hidden_states, residual)
+        else:
+            output, residual = final_norm(hidden_states, residual, self.norm)
+        if self.end_layer in self.aux_hidden_state_layers:
+            aux.append(residual)
+        return (output, aux) if aux else output
 
     def _enter_region(
         self,
