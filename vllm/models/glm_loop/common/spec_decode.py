@@ -20,7 +20,8 @@ def validate_glm_loop_draft(
     if (
         not architecture
         or draft is None
-        or architecture not in (draft.architectures or ())
+        or not draft.architectures
+        or draft.architectures[0] != architecture
     ):
         raise ValueError(
             "GLM Loop supports MTP, DFlash2 (method=dflash) and Qwen3 DSpark "
@@ -28,6 +29,11 @@ def validate_glm_loop_draft(
         )
     if pipeline_parallel_size != 1:
         raise ValueError("GLM Loop auxiliary hidden states require PP=1")
+    source = getattr(draft, "aux_hidden_state", None)
+    if source not in (None, "residual"):
+        raise ValueError(f"Unsupported GLM Loop aux_hidden_state={source!r}")
+    if getattr(draft, "use_aux_hidden_state", None) is False:
+        raise ValueError("GLM Loop drafts require auxiliary hidden states")
     width = getattr(draft, "target_hidden_size", None) or draft.hidden_size
     if width != hidden_size:
         raise ValueError(

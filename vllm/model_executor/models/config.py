@@ -401,6 +401,11 @@ class GlmLoopForCausalLMConfig(VerifyAndUpdateConfig):
             from vllm.models.glm_loop.common.spec_decode import validate_glm_loop_draft
 
             draft = spec.draft_model_config
+            overrides = getattr(vllm_config.model_config, "hf_overrides", None)
+            if isinstance(overrides, dict) and overrides.get(
+                "aux_hidden_state"
+            ) not in (None, "residual"):
+                raise ValueError("GLM Loop requires residual aux_hidden_state")
             validate_glm_loop_draft(
                 spec.method,
                 draft.hf_config if draft is not None else None,

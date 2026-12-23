@@ -27,6 +27,9 @@ Use `method="dflash"` with a `DFlash2DraftModel` or `method="dspark"` with a
 linked DFlash2 draft). A draft trained for a different target cannot be
 selected by changing the method alone.
 
+This integration requires a draft trained on the GLM Loop residual stream.
+Drafts requesting a different `aux_hidden_state` representation are rejected.
+
 Explicit `eagle_aux_hidden_state_layer_ids` are residual boundaries.
 Zero-based `target_layer_ids` refer to the layer immediately preceding each
 boundary. When both are provided, they must agree. Capture requires a

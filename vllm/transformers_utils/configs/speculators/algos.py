@@ -106,6 +106,8 @@ def update_dflash2(config_dict: dict, pre_trained_config: dict) -> None:
     """
     update_dflash(config_dict, pre_trained_config)
     pre_trained_config["architectures"] = ["DFlash2DraftModel"]
+    if config_dict.get("aux_hidden_state") is not None:
+        pre_trained_config["aux_hidden_state"] = config_dict["aux_hidden_state"]
 
     for key in (
         "conv_kernel_size",
@@ -189,6 +191,7 @@ def update_dspark(config_dict: dict, pre_trained_config: dict) -> None:
         "enable_confidence_head",
         "confidence_head_with_markov",
         "use_aux_hidden_state",
+        "aux_hidden_state",
     ):
         if config_dict.get(key) is not None:
             pre_trained_config[key] = config_dict[key]

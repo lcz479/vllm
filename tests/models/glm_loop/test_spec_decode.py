@@ -73,3 +73,36 @@ def test_draft_architecture_and_pipeline():
         _validate("dflash", draft)
     with pytest.raises(ValueError, match="PP=1"):
         _validate("dspark", draft, pp=2)
+
+
+@pytest.mark.parametrize("source", [None, "residual", "block_input", "hc_mix"])
+@pytest.mark.parametrize(
+    ("method", "convert"), [("dspark", update_dspark), ("dflash", update_dflash2)]
+)
+def test_feature_source(source, method, convert):
+    fields = {"hidden_size": 6144}
+    convert(
+        {
+            "aux_hidden_state_layer_ids": [0, 54, 106],
+            "mask_token_id": 154856,
+            "aux_hidden_state": source,
+        },
+        fields,
+    )
+    draft = Qwen3Config(**fields)
+    if source in (None, "residual"):
+        assert _validate(method, draft) == (0, 54, 106)
+    else:
+        with pytest.raises(ValueError, match="aux_hidden_state"):
+            _validate(method, draft)
+
+
+def test_dspark_no_auxiliary_features():
+    draft = Qwen3Config(
+        architectures=["Qwen3DSparkModel"],
+        hidden_size=6144,
+        use_aux_hidden_state=False,
+        target_layer_ids=[81],
+    )
+    with pytest.raises(ValueError, match="require auxiliary"):
+        _validate("dspark", draft)

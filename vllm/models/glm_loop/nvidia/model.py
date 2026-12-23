@@ -650,6 +650,8 @@ class GlmLoopModel(DeepseekV32Model, EagleModelMixin):
             output, residual = final_norm(hidden_states, residual, self.norm)
         if self.end_layer in self.aux_hidden_state_layers:
             aux.append(residual)
+        if len(aux) != len(self.aux_hidden_state_layers):
+            raise RuntimeError("Incomplete GLM Loop auxiliary capture")
         return (output, aux) if aux else output
 
     def _enter_region(
