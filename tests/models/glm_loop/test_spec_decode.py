@@ -6,7 +6,10 @@ import pytest
 from transformers import Qwen3Config
 
 from vllm.models.glm_loop.common.layout import expand_glm_loop_config
-from vllm.models.glm_loop.common.spec_decode import validate_glm_loop_draft
+from vllm.models.glm_loop.common.spec_decode import (
+    validate_glm_loop_boundaries,
+    validate_glm_loop_draft,
+)
 from vllm.transformers_utils.configs.glm_loop import GlmLoopTextConfig
 from vllm.transformers_utils.configs.speculators.algos import (
     update_dflash2,
@@ -106,3 +109,24 @@ def test_dspark_no_auxiliary_features():
     )
     with pytest.raises(ValueError, match="require auxiliary"):
         _validate("dspark", draft)
+
+
+@pytest.mark.parametrize("ids", [(0, 26, 54, 82, 106), (82, 88, 94, 100, 106), ()])
+def test_runtime_boundaries(ids):
+    assert validate_glm_loop_boundaries(ids, 106) == ids
+
+
+@pytest.mark.parametrize("ids", [(True,), (-1,), (107,), (54, 54), (82, 26)])
+def test_invalid_runtime_boundaries(ids):
+    with pytest.raises(ValueError, match="boundaries"):
+        validate_glm_loop_boundaries(ids, 106)
+
+
+def test_disabled_nested_dflash_features():
+    draft = Qwen3Config(
+        architectures=["DFlash2DraftModel"],
+        hidden_size=6144,
+        dflash_config={"target_layer_ids": [81, 105], "use_aux_hidden_state": False},
+    )
+    with pytest.raises(ValueError, match="require auxiliary"):
+        _validate("dflash", draft)

@@ -32,7 +32,11 @@ def validate_glm_loop_draft(
     source = getattr(draft, "aux_hidden_state", None)
     if source not in (None, "residual"):
         raise ValueError(f"Unsupported GLM Loop aux_hidden_state={source!r}")
-    if getattr(draft, "use_aux_hidden_state", None) is False:
+    dflash = getattr(draft, "dflash_config", None) or {}
+    if (
+        dflash.get("use_aux_hidden_state", getattr(draft, "use_aux_hidden_state", True))
+        is False
+    ):
         raise ValueError("GLM Loop drafts require auxiliary hidden states")
     width = getattr(draft, "target_hidden_size", None) or draft.hidden_size
     if width != hidden_size:
@@ -44,7 +48,7 @@ def validate_glm_loop_draft(
     # store zero-based layer indices used to size their context projection.
     ids = tuple(getattr(draft, "eagle_aux_hidden_state_layer_ids", None) or ())
     for indices in (
-        (getattr(draft, "dflash_config", None) or {}).get("target_layer_ids"),
+        dflash.get("target_layer_ids"),
         getattr(draft, "dspark_target_layer_ids", None),
         getattr(draft, "target_layer_ids", None),
     ):
@@ -56,9 +60,23 @@ def validate_glm_loop_draft(
         if ids and ids != boundaries:
             raise ValueError("GLM Loop draft auxiliary layer IDs disagree")
         ids = ids or boundaries
-    if not ids or any(
-        type(i) is not int or not 0 <= i <= effective_layers for i in ids
-    ):
+    if not ids:
+        raise ValueError(
+            f"GLM Loop needs auxiliary boundaries in [0, {effective_layers}]"
+        )
+    return validate_glm_loop_boundaries(ids, effective_layers)
+
+
+def validate_glm_loop_boundaries(
+    layers: tuple[int, ...], effective_layers: int
+) -> tuple[int, ...]:
+    """Check the runner's final capture order before Eagle can sort or deduplicate.
+
+    An empty runtime request disables capture. The terminal boundary is the
+    residual before the final norm, not another decoder layer.
+    """
+    ids = tuple(layers)
+    if any(type(i) is not int or not 0 <= i <= effective_layers for i in ids):
         raise ValueError(
             f"GLM Loop needs auxiliary boundaries in [0, {effective_layers}], got {ids}"
         )

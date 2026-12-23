@@ -413,24 +413,32 @@ def _write_loop_mtp_checkpoint(
 
 def _check_loop_aux_outputs(model):
     decoder = model.language_model.model
-    coda = decoder.loop_layout.first_coda_slot
-    model.set_aux_hidden_state_layers((coda, decoder.end_layer))
+    layout = decoder.loop_layout
+    boundaries = (*layout.cycle_starts, layout.first_coda_slot, decoder.end_layer)
+    for bad in ((decoder.end_layer + 1,), (1, 1), (2, 1)):
+        with pytest.raises(ValueError, match="boundaries"):
+            model.set_aux_hidden_state_layers(bad)
+    model.set_aux_hidden_state_layers(())
+    model.set_aux_hidden_state_layers(boundaries)
     streams = []
 
-    def save_coda_input(layer, args):
+    def save_region_input(layer, args):
         streams.append(args[1].clone())
 
     def check_outputs(module, args, result):
-        output, (first, last) = result
-        torch.testing.assert_close(first, streams.pop(), rtol=0, atol=0)
-        torch.testing.assert_close(decoder.norm(last), output)
+        output, states = result
+        for got, expected in zip(states[:-1], streams, strict=True):
+            torch.testing.assert_close(got, expected, rtol=0, atol=0)
+        streams.clear()
+        torch.testing.assert_close(decoder.norm(states[-1]), output)
         return output
 
-    decoder.layers[coda].register_forward_pre_hook(save_coda_input)
+    for slot in boundaries[:-1]:
+        decoder.layers[slot].register_forward_pre_hook(save_region_input)
     decoder.register_forward_hook(check_outputs)
 
 
-def test_loop_dflash2_captures_committed_coda_and_final_stream(
+def test_loop_dflash2_dspark_capture_committed_regions_and_final_stream(
     tmp_path, vllm_runner, enable_pickle, monkeypatch
 ):
     """Verify the expanded coda and terminal captures through the VLM wrapper."""

@@ -53,6 +53,7 @@ from vllm.models.glm_loop.common.layout import (
     resolve_glm_loop_layout,
 )
 from vllm.models.glm_loop.common.mxfp8 import remap_mxfp8_scales, use_mxfp8_weights
+from vllm.models.glm_loop.common.spec_decode import validate_glm_loop_boundaries
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
 from vllm.v1.attention.backends.mla.index_group import (
@@ -650,7 +651,9 @@ class GlmLoopModel(DeepseekV32Model, EagleModelMixin):
             output, residual = final_norm(hidden_states, residual, self.norm)
         if self.end_layer in self.aux_hidden_state_layers:
             aux.append(residual)
-        if len(aux) != len(self.aux_hidden_state_layers):
+        if len(aux) != len(self.aux_hidden_state_layers) or any(
+            state.shape != output.shape for state in aux
+        ):
             raise RuntimeError("Incomplete GLM Loop auxiliary capture")
         return (output, aux) if aux else output
 
@@ -787,6 +790,13 @@ _SLOT_RE = re.compile(r"^(.*\.layers\.)(\d+)(\..*)$")
 
 class GlmLoopForCausalLM(GlmMoeDsaForCausalLM, GlmLoopTextMRoPE):
     model_cls = GlmLoopModel
+
+    def set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
+        decoder = cast(GlmLoopModel, self.model)
+        if layers and not (decoder.pp_first and decoder.pp_last):
+            raise ValueError("GLM Loop auxiliary hidden states require PP=1")
+        ids = validate_glm_loop_boundaries(layers, decoder.loop_layout.effective_layers)
+        decoder._set_aux_hidden_state_layers(ids)
 
     def set_moe_parameters(self):
         self.num_expert_groups = self.config.n_group
