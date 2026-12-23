@@ -35,6 +35,18 @@ Zero-based `target_layer_ids` refer to the layer immediately preceding each
 boundary. When both are provided, they must agree. Capture requires a
 strictly increasing list and does not transport features across PP stages.
 
+The original BF16 Inferact DFlash2 draft has 96 query heads and 12 KV
+heads. At TP8 and TP16 each rank stores three KV heads per layer for
+12 and 6 local query heads, respectively. The loader selects whole K/V
+heads in query order from separate or packed QKV tensors. No checkpoint
+conversion is required. Uneven KV sharding requires unquantized draft
+projections. The target may use a different weight format.
+
+For seven probabilistic draft tokens and block verification, use
+`{"model":"Inferact/GLM-5.4-DFlash2","method":"dflash","num_speculative_tokens":7,"kv_cache_dtype":"auto","draft_sample_method":"probabilistic","rejection_sample_method":"block"}`.
+The draft attention layers use their own cache group mappings even when the
+target and draft use different attention types.
+
 ## Verifier model references
 
 When serving a Speculators checkpoint directly, `speculators_config.verifier.name_or_path` must be a remote model repository ID. References to local files or directories, including local paths that look like repository IDs, are rejected.

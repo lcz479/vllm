@@ -26,6 +26,7 @@ from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
 from vllm.v1.worker.gpu.spec_decode.dflash.config import DFlashSpeculatorConfig
 from vllm.v1.worker.gpu.spec_decode.dflash.cudagraph import DFlashCudaGraphManager
+from vllm.v1.worker.gpu.spec_decode.dflash.kv_sharding import draft_kv_group_indices
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import (
     get_eagle3_aux_layers_from_config,
@@ -337,20 +338,18 @@ class DFlashSpeculator(DraftModelSpeculator):
         self._group_causal: dict[int, bool] | bool = not self.requires_non_causal
         if hasattr(self.model, "get_draft_kv_cache_layer_names"):
             layer_names = self.model.get_draft_kv_cache_layer_names()
-            name_to_gid = {
-                ln: gid
-                for gid, group in enumerate(kv_cache_config.kv_cache_groups)
-                for ln in group.layer_names
-            }
-            gid_to_idx = {gid: i for i, gid in enumerate(self.draft_kv_cache_group_ids)}
-            self._layer_group_idx = [
-                gid_to_idx[name_to_gid[name]] for name in layer_names
-            ]
+            self._layer_group_idx = draft_kv_group_indices(
+                layer_names,
+                self.draft_kv_cache_group_ids,
+                kv_cache_config.kv_cache_groups,
+            )
             if hasattr(self.model, "get_draft_attn_causal"):
                 self._group_causal = {
-                    name_to_gid[name]: layer_causal
-                    for name, layer_causal in zip(
-                        layer_names, self.model.get_draft_attn_causal()
+                    self.draft_kv_cache_group_ids[row]: causal
+                    for row, causal in zip(
+                        self._layer_group_idx,
+                        self.model.get_draft_attn_causal(),
+                        strict=True,
                     )
                 }
 

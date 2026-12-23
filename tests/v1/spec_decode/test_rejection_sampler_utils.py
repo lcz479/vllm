@@ -1833,3 +1833,58 @@ def test_sharded_draft_logits_cache_writes(num_shards: int):
         is_real = owned < max_num_reqs - 1
         expected = cache[slots[owned].long()] * is_real.view(-1, 1, 1)
         assert torch.equal(local_cache, expected)
+
+
+@torch.inference_mode()
+def test_dflash2_selector_to_block_verification():
+    """Check proposal row reuse, full acceptance and first-token recovery."""
+    from vllm.v1.worker.gpu.spec_decode.dflash2.speculator import CandidateSampler
+
+    device = DEVICE
+    batch, steps, topk = 2, 7, 16
+    sampler = CandidateSampler(batch, steps, topk, device)
+    cache = DraftLogitsCache(
+        batch, steps, VOCAB_SIZE, dtype=torch.float32, fill=-torch.inf, device=device
+    )
+    scores = torch.arange(topk, dtype=torch.float32, device=device) / topk
+    edges = scores.expand(batch, steps, topk, topk).contiguous()
+    tokens = torch.empty((batch, steps), device=device, dtype=torch.int64)
+    positions = torch.arange(1, steps + 1, device=device).repeat(batch)
+    for offset in (32, 96):
+        ids = torch.arange(offset, offset + topk, device=device)
+        logits = torch.full((VOCAB_SIZE,), -torch.inf, device=device)
+        logits[ids] = scores
+        inputs = _build_rejection_sample_inputs(logits, logits, steps, 1.0, batch)
+        del inputs["draft_logits"]
+        sampler.sample(
+            ids.expand(batch, steps, topk),
+            edges,
+            batch,
+            positions,
+            inputs["idx_mapping"].repeat_interleave(steps),
+            inputs["temperature"],
+            inputs["seed"],
+            tokens,
+            cache,
+            False,
+        )
+        # Every old candidate must be cleared when a request row is reused.
+        torch.testing.assert_close(
+            cache.values.cpu(), logits.cpu().expand(batch, steps, -1)
+        )
+        inputs["draft_logits_cache"] = cache
+        inputs["draft_sampled"].view(batch, -1)[:, 1:] = tokens
+        sampled, counts = rejection_sample(
+            **inputs, num_speculative_steps=steps, use_block_verification=True
+        )
+        assert counts.cpu().tolist() == [steps + 1] * batch
+        assert torch.equal(sampled[:, :steps].cpu(), tokens.cpu())
+
+    # A target with disjoint support must recover on the very first step.
+    inputs["target_logits"].fill_(-torch.inf)
+    inputs["target_logits"][:, 1] = 0
+    sampled, counts = rejection_sample(
+        **inputs, num_speculative_steps=steps, use_block_verification=True
+    )
+    assert counts.cpu().tolist() == [1] * batch
+    assert sampled[:, 0].cpu().tolist() == [1] * batch
