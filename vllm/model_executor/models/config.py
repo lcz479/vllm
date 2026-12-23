@@ -397,14 +397,16 @@ class GlmLoopForCausalLMConfig(VerifyAndUpdateConfig):
                 "only the MegaMoE experts (--moe-backend deep_gemm_mega_moe, the "
                 "NVFP4 default) support it",
             )
-        if (
-            vllm_config.speculative_config is not None
-            and vllm_config.speculative_config.method != "mtp"
-        ):
-            reject(
-                "--speculative-config",
-                vllm_config.speculative_config.method,
-                "only MTP speculative decoding is supported",
+        if spec is not None and spec.method != "mtp":
+            from vllm.models.glm_loop.common.spec_decode import validate_glm_loop_draft
+
+            draft = spec.draft_model_config
+            validate_glm_loop_draft(
+                spec.method,
+                draft.hf_config if draft is not None else None,
+                effective_layers=hf_config.num_hidden_layers,
+                hidden_size=hf_config.hidden_size,
+                pipeline_parallel_size=parallel_config.pipeline_parallel_size,
             )
         if vllm_config.attention_config.hisparse_config is not None:
             reject(

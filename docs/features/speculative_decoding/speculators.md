@@ -14,12 +14,23 @@ Speculators provides the following key features:
 
 ## GLM-5.4 auxiliary layers
 
-GLM-5.4 DFlash2 drafts select hidden states by execution order. Count the
+GLM-5.4 DFlash2 and Qwen3 DSpark drafts select hidden states by execution order. Count the
 28 repeated layers twice. For example, the
 [Inferact draft](https://huggingface.co/Inferact/GLM-5.4-DFlash2/blob/main/config.json)
 requests `[82, 88, 94, 100, 106]`. Layer 82 is the residual stream entering
 the coda after the second loop update. Layer 106 is the stream before the
 final RMSNorm. Use a single pipeline stage for this capture path.
+
+Use `method="dflash"` with a `DFlash2DraftModel` or `method="dspark"` with a
+`Qwen3DSparkModel` trained against the same verifier. Set the draft path in
+`model`. Use the proposal count specified by that checkpoint (seven for the
+linked DFlash2 draft). A draft trained for a different target cannot be
+selected by changing the method alone.
+
+Explicit `eagle_aux_hidden_state_layer_ids` are residual boundaries.
+Zero-based `target_layer_ids` refer to the layer immediately preceding each
+boundary. When both are provided, they must agree. Capture requires a
+strictly increasing list and does not transport features across PP stages.
 
 ## Verifier model references
 
