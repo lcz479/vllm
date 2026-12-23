@@ -12,6 +12,15 @@ Speculators provides the following key features:
 - **Standardized, extensible format**: Provides a Hugging Face-compatible format for defining speculative models, with tools to convert from external research repositories into a standard speculators format for easy adoption.
 - **Seamless vLLM Integration**: Built for direct deployment into vLLM, enabling low-latency, production-grade inference with minimal overhead.
 
+## GLM-5.4 auxiliary layers
+
+GLM-5.4 DFlash2 drafts select hidden states by execution order. Count the
+28 repeated layers twice. For example, the
+[Inferact draft](https://huggingface.co/Inferact/GLM-5.4-DFlash2/blob/main/config.json)
+requests `[82, 88, 94, 100, 106]`. Layer 82 is the residual stream entering
+the coda after the second loop update. Layer 106 is the stream before the
+final RMSNorm. Use a single pipeline stage for this capture path.
+
 ## Verifier model references
 
 When serving a Speculators checkpoint directly, `speculators_config.verifier.name_or_path` must be a remote model repository ID. References to local files or directories, including local paths that look like repository IDs, are rejected.

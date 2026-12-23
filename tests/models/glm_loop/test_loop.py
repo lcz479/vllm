@@ -411,6 +411,47 @@ def _write_loop_mtp_checkpoint(
         ).save_pretrained(directory)
 
 
+def _check_loop_aux_outputs(model):
+    decoder = model.language_model.model
+    coda = decoder.loop_layout.first_coda_slot
+    model.set_aux_hidden_state_layers((coda, decoder.end_layer))
+    streams = []
+
+    def save_coda_input(layer, args):
+        streams.append(args[1].clone())
+
+    def check_outputs(module, args, result):
+        output, (first, last) = result
+        torch.testing.assert_close(first, streams.pop(), rtol=0, atol=0)
+        torch.testing.assert_close(decoder.norm(last), output)
+        return output
+
+    decoder.layers[coda].register_forward_pre_hook(save_coda_input)
+    decoder.register_forward_hook(check_outputs)
+
+
+def test_loop_dflash2_captures_committed_coda_and_final_stream(
+    tmp_path, vllm_runner, enable_pickle, monkeypatch
+):
+    """Verify the expanded coda and terminal captures through the VLM wrapper."""
+    monkeypatch.setenv("VLLM_USE_RUST_FRONTEND", "1")
+    _write_loop_mtp_checkpoint(tmp_path, with_vision=True)
+    with vllm_runner(
+        str(tmp_path),
+        block_size=None,
+        max_model_len=256,
+        max_num_batched_tokens=256,
+        gpu_memory_utilization=0.025,
+        enforce_eager=True,
+        moe_backend="triton",
+        limit_mm_per_prompt={"image": 1, "video": 0},
+        enable_prefix_caching=False,
+    ) as runner:
+        reference = runner.generate_greedy(["word4 word5"], 3)
+        runner.apply_model(_check_loop_aux_outputs)
+        assert runner.generate_greedy(["word4 word5"], 3) == reference
+
+
 def _vision_swiglu_errors(model):
     for layer in model.language_model.model.layers:
         attn = layer.self_attn
