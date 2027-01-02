@@ -296,7 +296,8 @@ def test_dspine_lm_head_must_allow_direct_weight_reads():
 
 
 @pytest.mark.parametrize("target_eager", [False, True])
-def test_dspine2_preserves_target_execution_mode(target_eager):
+@pytest.mark.parametrize("async_scheduling", [None, False, True])
+def test_dspine2_preserves_target_execution_mode(target_eager, async_scheduling):
     from vllm.config.compilation import CUDAGraphMode
 
     spec = SimpleNamespace(
@@ -317,12 +318,13 @@ def test_dspine2_preserves_target_execution_mode(target_eager):
         ),
         kv_transfer_config=None,
         cache_config=SimpleNamespace(use_replayssm=False, use_kda_recoverssm=False),
-        scheduler_config=SimpleNamespace(),
+        scheduler_config=SimpleNamespace(async_scheduling=async_scheduling),
         model_config=SimpleNamespace(enforce_eager=target_eager),
         lora_config=None,
     )
     DSpine2SpeculatorConfig(spec).verify_and_update_config(config)
     assert config.model_config.enforce_eager is target_eager
+    assert config.scheduler_config.async_scheduling is bool(async_scheduling)
     assert spec.enforce_eager
     mode = CUDAGraphMode.NONE if target_eager else CUDAGraphMode.FULL_DECODE_ONLY
     worker = object.__new__(DSpine2Speculator)
@@ -776,6 +778,10 @@ def test_gdn_mixed_batch_uses_backend_mask_and_committed_column():
     )
     slots = spec._gdn_state_slots(md, torch.tensor([50, 8, 0, 1]))
     assert slots.tolist() == [20, 8, 0, 9]
+    padded = torch.tensor([50, 8, 0, 1, 0, 0])
+    for tail in ([], [False, False], [True, True]):
+        md.spec_sequence_masks = torch.tensor([False, True, False, True] + tail)
+        assert spec._gdn_state_slots(md, padded).tolist() == [20, 8, 0, 9, 0, 0]
 
 
 def test_dspine2_registry_resolves_model():
@@ -813,7 +819,7 @@ def test_b8_commits_only_verified_rows(offset):
 
     def capture(**kwargs):
         seen.update(kwargs)
-        return torch.zeros(8, 7, dtype=torch.long), None
+        return torch.zeros(batch.num_reqs, 7, dtype=torch.long), None
 
     spec.model = SimpleNamespace(forward_draft_step=capture)
     spec.propose(
@@ -867,10 +873,40 @@ def test_b8_commits_only_verified_rows(offset):
         None,
     )
     assert (result[:2] == -1).all() and (result[2:] == 0).all()
+    assert seen["qsa_sel_counts"][23][0] == 0
+    assert (seen["qsa_sel_positions"][23][0] == -1).all()
+    assert seen["gdn_state_slots"][34][0] == 0
     torch.testing.assert_close(spec._bnd[34][7], before[7])
     assert spec._bnd[34][6, -1, 0].item() == 113
     spec.add_request(7, None)
     assert not spec._bnd_valid[7].any()
+
+    # Reorder a continuing request and a replacement into a smaller batch.
+    # Both accept just the anchor. Only the former inherits prefill history.
+    batch.num_reqs = 2
+    batch.idx_mapping = torch.tensor([6, 7])
+    batch.query_start_loc = torch.tensor([0, 8, 16])
+    batch.seq_lens = torch.tensor([12 + offset, 8])
+    spec.propose(
+        batch,
+        {"34": md, "38": md},
+        {},
+        rows,
+        [rows + 200 + i for i in range(7)],
+        torch.ones(2, dtype=torch.long),
+        torch.tensor([7, 7]),
+        torch.arange(8)[:, None],
+        None,
+        None,
+        None,
+    )
+    assert seen["anc_tok"].tolist() == [6, 7]
+    assert seen["gdn_bnd_valid"].tolist() == [[True] * 3, [False, False, True]]
+    for lid, tap in ((34, 4), (38, 6)):
+        assert seen["gdn_bnd_x"][lid][:, :, 0].tolist() == [
+            [108 + tap, 109 + tap, 200 + tap],
+            [0, 0, 208 + tap],
+        ]
 
 
 def test_qsa_two_heads_with_packed_norm_and_no_history():
@@ -939,6 +975,26 @@ def test_gdn_history_keeps_only_committed_rows_across_chunks():
     spec.reset_state()
     assert not spec._bnd_valid.any()
     assert not spec._bnd[34].any()
+
+
+def test_dspine2_reused_slot_drops_previous_request_history():
+    worker = object.__new__(DSpine2Speculator)
+    worker.device = torch.device("cpu")
+    worker._bnd = {lid: torch.full((3, 3, 1), -1.0) for lid in (34, 38)}
+    worker._bnd_valid = torch.ones(3, 3, dtype=torch.bool)
+    worker.add_request(1, None)
+    # A replacement request commits one row while the surviving request
+    # commits two. Unverified rows are still present in the target batch.
+    rows = torch.arange(16).float()[:, None]
+    worker._update_gdn_history(
+        torch.tensor([1, 0]),
+        torch.tensor([0, 9]),
+        torch.tensor([1, 2]),
+        [rows + i * 100 for i in range(7)],
+    )
+    assert worker._bnd_valid[1].tolist() == [False, False, True]
+    assert worker._bnd[34][1, :, 0].tolist() == [0, 0, 400]
+    assert worker._bnd[38][0, :, 0].tolist() == [-1, 608, 609]
 
 
 def test_original_dspine_uses_the_transition_head():
